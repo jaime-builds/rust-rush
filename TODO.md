@@ -249,7 +249,7 @@ Deprioritized July 16, 2026 — moved out of the active roadmap so Phases 19/20/
 
 ### Persistence & Progression (was Phase 23)
 - [x] User accounts ✅ (Nov 3, 2026 — optional, username + password with Argon2id, cookie sessions, change password, delete account)
-- [x] High score leaderboard ✅ (Nov 3, 2026 — public, top 10 per zone, Normal and Harder separate, signed-in runs only)
+- [x] High score leaderboard ✅ (Nov 3, 2026 — public, top 10 per zone, Normal and Harder separate, signed-in runs only; runs started in Endless left out since Nov 22)
 - [x] Achievements system ✅ (Nov 3, 2026 — 12, awarded by the server, unlock toast, progress counters)
 - [x] Save/load game state ✅ (Nov 3, 2026 — one autosave per account at wave breaks, room close and shutdown; Continue resumes paused, mid-wave included)
 
@@ -282,6 +282,11 @@ Deprioritized July 16, 2026 — moved out of the active roadmap so Phases 19/20/
 - [x] ~~Same-second connections got identical client IDs~~ (Fixed July 2 — counter-suffixed IDs)
 - [x] ~~Concurrent joins could create duplicate rooms with doubled game loops~~ (Fixed July 2 — atomic get-or-create)
 - [x] ~~Sealing the lane mid-wave farmed free damage~~ (Fixed August 19 — walled-in enemies freeze without leaking (correct), but the player could seal the route, let towers shoot them for free, then reopen it. `AddTower` now rejects any placement that would leave no spawn→goal path (`ErrPathBlocked`), so the setup can't happen; a new `check_placement` query drives a live three-state placement ghost so the rejection is visible before the click. See SESSION-LOG.md)
+- [x] ~~Loading a save while another room autosaved could crash the server~~ (Fixed November 22 — the saver's `sync.WaitGroup` was reused while saves kept arriving and panicked; waits now use an in-order flush marker; stress-tested. See SESSION-LOG.md)
+- [x] ~~An enemy past the midpoint of a step froze for good when a tower went on its next cell~~ (Fixed November 22 — the wave could never finish; re-routing now tries the cells around the enemy, nearest first, including just after a turn; regression-tested)
+- [x] ~~Parallel requests got past the login and signup limits~~ (Fixed November 22 — the limit was checked before the slow password hash and counted after it; each request now takes its slot first; regression-tested)
+- [x] ~~A run ending during shutdown could delete or revive its save~~ (Fixed November 22 — every room is paused before the final save; regression-tested)
+- [x] ~~Exact leaderboard ties ranked differently on the list and in "my rank"~~ (Fixed November 22 — ties go to the lower user ID in both)
 
 ---
 

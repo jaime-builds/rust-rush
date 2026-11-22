@@ -270,3 +270,89 @@ image `046613f1` (was `0b636c09`), healthy, 0 restarts, clean logs,
 - busybox CVE-2025-60876 (Medium, also `ssl_client`): no fix released. It's in
   busybox `wget`, used only by the container's own health check against
   localhost.
+
+---
+
+## November 22, 2026 — Night-shift bug hunt, rate-limit race, LAN port closed
+
+A night-shift run (find bugs, prove each with a failing test, fix it), then
+follow-ups Jaime approved. Commit `38bb988`. Every fix below started as a
+test that failed on the old code.
+
+### Bugs fixed
+
+- **Server crash on Continue.** `LoadSave` and `FlushSaves` called
+  `wg.Wait()` on the saver's `sync.WaitGroup` while other rooms kept
+  calling `wg.Add(1)`. Go panics on that ("WaitGroup is reused before
+  previous Wait has returned"), which took the whole process down. A stress
+  test hit it 3 of 3 runs. The saver now takes a flush marker job: `flush()`
+  queues it behind everything already queued and waits for the saver to
+  reach it. It also can't be starved by saves queued after it.
+- **Wave stuck forever.** `RecalculateEnemyPaths` tried the enemy's next
+  waypoint, then its rounded position. Past the midpoint of a step the
+  rounded position *is* the next cell, so a tower placed there left both
+  candidates blocked and parked the enemy in place for good. It now tries
+  the next waypoint, then all four cells around the enemy (`cornerCells`),
+  nearest first. All four, not just floor/ceil: just after a turn the enemy
+  is up to 0.1 off-axis, and the cell it is leaving is a mixed corner (found
+  by the code-review pass).
+- **Parallel requests got past the account limits.** Login, register, change
+  password and delete account checked `Blocked(ip)` before the ~50 ms
+  Argon2 hash and called `Add(ip)` after it, so 20 of 20 parallel wrong
+  passwords were checked (cap 10) and 12 of 12 parallel signups went
+  through (cap 5). `WindowLimiter` now has `Reserve` (check and count in one
+  locked step), `Release` and `Count`; each handler reserves first and
+  releases on outcomes that shouldn't count. What counts is unchanged: wrong
+  passwords, and signups that created an account. `Blocked` and `Add` were
+  removed so the racy pattern can't come back.
+- **Shutdown could undo a save.** Room loops keep ticking during shutdown,
+  so a run that ended after `FlushSaves` queued its save deletion with
+  nobody waiting, and the database then closed. `SaveAll` now pauses every
+  room before saving.
+- **Leaderboard ties.** Two players with the same score in the same second
+  (`ended_at` has one-second resolution) were listed 1 and 2, but
+  `PlayerStanding` gave both rank 1. Both queries now break exact ties by
+  `user_id`.
+
+### Behavior change
+
+- **Endless runs are off the leaderboard** (Jaime's call). Runs started in
+  Endless have no win wave capping their score. A run won and then continued
+  into Endless is recorded once, at the win, with `endless = 0`, so it still
+  counts.
+
+### Deployment change: no LAN port
+
+`netutil.ClientIP` trusts `CF-Connecting-IP` from anyone who can reach the
+port. On the LAN port (host 8102) a client could send a new value every
+request and land in a fresh bucket each time, which removes every per-IP
+limit (admin lockout included). The old comment said this "never raises a
+limit"; it now says the port must be reachable only through cloudflared.
+
+Jaime confirmed the tunnel already targets `http://rust-rush:8080` and moved
+the Uptime Kuma monitor to the public URL. P6 Ops removed `ports:` from the
+compose file, and Jaime recreated the container. Verified: no host binding,
+public `/health` 200, `192.168.0.12:8102` refuses. The Dockerfile's example
+compose block now shows no `ports:` line.
+
+### Verification
+
+- `go test ./...` all 7 packages pass with the new tests; `go vet` and gofmt
+  clean. Client lint, typecheck and 12 tests pass. `-race` unavailable
+  locally (no cgo).
+- Second opinions: a subagent bug hunt of accounts/websocket/stats/admin,
+  a code-review pass and a Codex review of the diff. Every claim was checked
+  against the code before acting.
+
+### Left alone
+
+- Password length counts bytes on the server and UTF-16 units in the
+  browser, so e.g. 70 "é" passes the browser and fails the server.
+- Malformed JSON frames skip the per-connection message rate limit (each
+  logs a line).
+- A transient database error during the WebSocket handshake makes a signed
+  in player join as a guest.
+- `RaiseFurthestBeaten` failing after login reports progress 0 in that one
+  response (the stored value is unchanged).
+- Admin login has the same check-then-count shape, but its credential
+  compare is fast, so the window is tiny.
