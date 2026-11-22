@@ -38,21 +38,41 @@ func (l *WindowLimiter) pruneLocked(now time.Time) {
 	}
 }
 
-// Blocked reports whether key has used up its allowance.
-func (l *WindowLimiter) Blocked(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.pruneLocked(l.Now())
-	return len(l.events[key]) >= l.max
-}
-
-// Add records one event for key and returns the count inside the window.
-func (l *WindowLimiter) Add(key string) int {
+// Reserve checks key's allowance and, if there is room, records one event,
+// in one locked step. A separate check and count would let a parallel burst
+// through when the work in between is slow (a password hash): every request
+// would see "not blocked" before any of them was counted. Returns false,
+// recording nothing, when key has used up its allowance.
+func (l *WindowLimiter) Reserve(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.Now()
 	l.pruneLocked(now)
+	if len(l.events[key]) >= l.max {
+		return false
+	}
 	l.events[key] = append(l.events[key], now)
+	return true
+}
+
+// Release takes back one event recorded by Reserve, for an attempt that
+// turned out not to count (bad input, a server error, a success where only
+// failures are counted).
+func (l *WindowLimiter) Release(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if times := l.events[key]; len(times) > 1 {
+		l.events[key] = times[:len(times)-1]
+	} else {
+		delete(l.events, key)
+	}
+}
+
+// Count returns key's events inside the window.
+func (l *WindowLimiter) Count(key string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pruneLocked(l.Now())
 	return len(l.events[key])
 }
 

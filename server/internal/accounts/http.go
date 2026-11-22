@@ -139,16 +139,22 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, u User) bool 
 
 func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 	ip := netutil.ClientIP(r)
-	if a.registrations.Blocked(ip) {
+	// Reserve counts this signup up front, so a parallel burst can't all
+	// pass the check; any outcome but a new account gives the slot back.
+	if !a.registrations.Reserve(ip) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(a.registrations.Window().Seconds())))
 		writeError(w, http.StatusTooManyRequests, "too many new accounts from here; try again later")
 		return
 	}
 	var c credentials
 	if !decode(w, r, &c) {
+		a.registrations.Release(ip)
 		return
 	}
 	u, err := a.store.Register(c.Username, c.Password)
+	if err != nil {
+		a.registrations.Release(ip)
+	}
 	switch {
 	case errors.Is(err, ErrUsernameInvalid), errors.Is(err, ErrPasswordLength):
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -161,7 +167,6 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not create the account")
 		return
 	}
-	a.registrations.Add(ip)
 	if c.FurthestBeaten > 0 {
 		u.FurthestBeaten, _ = a.store.RaiseFurthestBeaten(u.ID, c.FurthestBeaten)
 	}
@@ -174,23 +179,29 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := netutil.ClientIP(r)
-	if a.loginFailures.Blocked(ip) {
+	// Reserve counts this attempt as a failure up front, so a parallel
+	// burst can't all pass the check during the slow hash. A success
+	// clears the count; anything that isn't a wrong password gives the
+	// slot back.
+	if !a.loginFailures.Reserve(ip) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(a.loginFailures.Window().Seconds())))
 		writeError(w, http.StatusTooManyRequests, "too many attempts; try again in 15 minutes")
 		return
 	}
 	var c credentials
 	if !decode(w, r, &c) {
+		a.loginFailures.Release(ip)
 		return
 	}
 	u, err := a.store.Authenticate(c.Username, c.Password)
 	if err != nil {
 		if errors.Is(err, ErrBadCredentials) {
-			n := a.loginFailures.Add(ip)
+			n := a.loginFailures.Count(ip)
 			log.Printf("accounts: failed login from %s (%d in the last 15m)", ip, n)
 			writeError(w, http.StatusUnauthorized, "wrong username or password")
 			return
 		}
+		a.loginFailures.Release(ip)
 		log.Printf("accounts: login: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not sign in")
 		return
@@ -237,7 +248,9 @@ func (a *API) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := netutil.ClientIP(r)
-	if a.loginFailures.Blocked(ip) {
+	// Same reserve-first pattern as login: only a wrong current password
+	// keeps the slot.
+	if !a.loginFailures.Reserve(ip) {
 		writeError(w, http.StatusTooManyRequests, "too many attempts; try again in 15 minutes")
 		return
 	}
@@ -246,12 +259,15 @@ func (a *API) handlePassword(w http.ResponseWriter, r *http.Request) {
 		Next    string `json:"next"`
 	}
 	if !decode(w, r, &body) {
+		a.loginFailures.Release(ip)
 		return
 	}
 	err := a.store.ChangePassword(u.ID, body.Current, body.Next, sessionToken(r))
+	if !errors.Is(err, ErrBadCredentials) {
+		a.loginFailures.Release(ip)
+	}
 	switch {
 	case errors.Is(err, ErrBadCredentials):
-		a.loginFailures.Add(ip)
 		writeError(w, http.StatusUnauthorized, "current password is wrong")
 	case errors.Is(err, ErrPasswordLength):
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -271,7 +287,9 @@ func (a *API) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := netutil.ClientIP(r)
-	if a.loginFailures.Blocked(ip) {
+	// Same reserve-first pattern as login: only a wrong password keeps
+	// the slot.
+	if !a.loginFailures.Reserve(ip) {
 		writeError(w, http.StatusTooManyRequests, "too many attempts; try again in 15 minutes")
 		return
 	}
@@ -279,13 +297,14 @@ func (a *API) handleDelete(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if !decode(w, r, &body) {
+		a.loginFailures.Release(ip)
 		return
 	}
 	if _, err := a.store.Authenticate(u.Username, body.Password); err != nil {
-		a.loginFailures.Add(ip)
 		writeError(w, http.StatusUnauthorized, "password is wrong")
 		return
 	}
+	a.loginFailures.Release(ip)
 	if err := a.store.DeleteUser(u.ID); err != nil {
 		log.Printf("accounts: delete %d: %v", u.ID, err)
 		writeError(w, http.StatusInternalServerError, "could not delete the account")

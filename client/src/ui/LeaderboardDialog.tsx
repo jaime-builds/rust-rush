@@ -13,6 +13,7 @@ interface Props {
 
 // Public leaderboard: top 10 signed-in players per zone, Normal and Harder
 // ranked separately, each player once with their best finished run.
+// Runs started in Endless are left out server-side.
 const LeaderboardDialog = ({ initialMap, initialDifficulty, signedIn, username, onClose }: Props) => {
   const [mapId, setMapId] = useState(initialMap)
   const [difficulty, setDifficulty] = useState<'normal' | 'harder'>(initialDifficulty)

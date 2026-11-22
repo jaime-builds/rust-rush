@@ -9,7 +9,6 @@ package game
 import (
 	"errors"
 	"log"
-	"sync"
 	"time"
 )
 
@@ -80,7 +79,8 @@ var (
 
 type saveJob struct {
 	userID int64
-	run    *SavedRun // nil = delete
+	run    *SavedRun     // nil = delete
+	flush  chan struct{} // set = a flush marker: closed once every earlier job is written
 }
 
 // saver writes saves on one goroutine, in order, so a later save can never
@@ -88,13 +88,16 @@ type saveJob struct {
 type saver struct {
 	store SaveStore
 	jobs  chan saveJob
-	wg    sync.WaitGroup
 }
 
 func newSaver(store SaveStore) *saver {
 	s := &saver{store: store, jobs: make(chan saveJob, 512)}
 	go func() {
 		for job := range s.jobs {
+			if job.flush != nil {
+				close(job.flush)
+				continue
+			}
 			var err error
 			if job.run == nil {
 				err = s.store.DeleteRun(job.userID)
@@ -104,20 +107,29 @@ func newSaver(store SaveStore) *saver {
 			if err != nil {
 				log.Printf("⚠️ Save for account %d failed: %v", job.userID, err)
 			}
-			s.wg.Done()
 		}
 	}()
 	return s
 }
 
 func (s *saver) enqueue(job saveJob) {
-	s.wg.Add(1)
 	select {
 	case s.jobs <- job:
 	default:
-		s.wg.Done()
 		log.Printf("⚠️ Save queue full, dropped a save for account %d", job.userID)
 	}
+}
+
+// flush waits until every job queued before the call is written. It queues
+// a marker behind them instead of using a WaitGroup: other rooms keep
+// queueing saves while someone waits, and a WaitGroup reused that way
+// panics ("WaitGroup is reused before previous Wait has returned"), which
+// took the whole server down. A marker also can't be starved by saves
+// queued after it.
+func (s *saver) flush() {
+	done := make(chan struct{})
+	s.jobs <- saveJob{flush: done}
+	<-done
 }
 
 // SetSaveStore turns autosave on. Call before serving traffic.
@@ -144,22 +156,35 @@ func (m *Manager) queueDiscard(userID int64) {
 // FlushSaves waits until every queued save is written (shutdown).
 func (m *Manager) FlushSaves() {
 	if s := m.saverOrNil(); s != nil {
-		s.wg.Wait()
+		s.flush()
 	}
 }
 
 // SaveAll checkpoints every signed-in player's running game (shutdown), so
 // a deploy doesn't cost anyone their run. Call FlushSaves after.
+//
+// Every room is paused first, for good: room loops keep ticking until the
+// process exits, and a run ending after the save would queue its deletion
+// behind FlushSaves, with the database about to close. Paused rooms can't
+// end, so the save stays the final word. (A save never records the pause; a
+// restored run always comes back paused anyway.)
 func (m *Manager) SaveAll() {
 	m.mu.RLock()
-	rooms := make([]*GameStateWithShooting, 0, len(m.userRooms))
+	all := make([]*GameStateWithShooting, 0, len(m.shootingRooms))
+	for _, r := range m.shootingRooms {
+		all = append(all, r)
+	}
+	owned := make([]*GameStateWithShooting, 0, len(m.userRooms))
 	for _, id := range m.userRooms {
 		if r := m.shootingRooms[id]; r != nil {
-			rooms = append(rooms, r)
+			owned = append(owned, r)
 		}
 	}
 	m.mu.RUnlock()
-	for _, r := range rooms {
+	for _, r := range all {
+		r.SetPaused(true)
+	}
+	for _, r := range owned {
 		r.checkpoint()
 	}
 }
@@ -191,7 +216,7 @@ func (m *Manager) LoadSave(roomID string, userID int64) error {
 	if !ok || room.Owner() != userID {
 		return ErrNotYourRoom
 	}
-	s.wg.Wait() // a save still in the queue is the newest state
+	s.flush() // a save still in the queue is the newest state
 	run, ok, err := s.store.LoadRun(userID)
 	if err != nil {
 		return err

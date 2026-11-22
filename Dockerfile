@@ -12,7 +12,11 @@
 #     build: .
 #     image: rust-rush:latest
 #     pull_policy: never
-#     ports: ["8080:8080"]
+#     # No "ports:" on purpose: reach it only through cloudflared (a shared
+#     # Docker network, tunnel target http://rust-rush:8080). The server
+#     # trusts the CF-Connecting-IP header for its per-IP limits, so anyone
+#     # who can reach 8080 directly could fake it and dodge every limit.
+#     networks: [<cloudflared's network>]
 #     volumes:
 #       - /mnt/user/appdata/rust-rush:/data
 #     cpus: "2"

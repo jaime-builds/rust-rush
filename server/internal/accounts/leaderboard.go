@@ -22,18 +22,21 @@ type Entry struct {
 
 // best is each signed-in player's best run on one board (map + difficulty),
 // ties broken by who got there first. Every score is computed by the server,
-// so nothing here can be faked from the browser.
+// so nothing here can be faked from the browser. Runs started in Endless are
+// left out: no win wave caps their score, so they would bury every survival
+// run. (A run won and then continued into Endless is recorded at the win,
+// as a survival run, so it still counts.)
 const best = `
 	SELECT user_id, username, score, wave, ended_at FROM (
 		SELECT g.user_id, u.username, g.score, g.wave, g.ended_at,
 		       ROW_NUMBER() OVER (PARTITION BY g.user_id ORDER BY g.score DESC, g.ended_at ASC) AS rn
 		FROM games g JOIN users u ON u.id = g.user_id
-		WHERE g.map_id = ? AND g.difficulty = ?
+		WHERE g.map_id = ? AND g.difficulty = ? AND g.endless = 0
 	) WHERE rn = 1`
 
 // Leaderboard returns the top players on a board.
 func (s *Store) Leaderboard(mapID, difficulty string, limit int) ([]Entry, error) {
-	rows, err := s.db.Query(best+` ORDER BY score DESC, ended_at ASC LIMIT ?`, mapID, difficulty, limit)
+	rows, err := s.db.Query(best+` ORDER BY score DESC, ended_at ASC, user_id ASC LIMIT ?`, mapID, difficulty, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -69,9 +72,11 @@ func (s *Store) PlayerStanding(userID int64, mapID, difficulty string) (*Entry, 
 	}
 	e.EndedAt, _ = time.Parse(time.RFC3339, ended)
 	// Rank = players strictly ahead + 1 (ahead = higher score, or the same
-	// score reached earlier).
-	err = s.db.QueryRow(`SELECT COUNT(*) + 1 FROM (`+best+`) WHERE score > ? OR (score = ? AND ended_at < ?)`,
-		mapID, difficulty, e.Score, e.Score, ended).Scan(&e.Rank)
+	// score reached earlier). ended_at has one-second resolution, so an exact
+	// tie falls back to the lower user ID, the same order Leaderboard uses.
+	err = s.db.QueryRow(`SELECT COUNT(*) + 1 FROM (`+best+`) WHERE score > ? OR (score = ? AND ended_at < ?)
+		OR (score = ? AND ended_at = ? AND user_id < ?)`,
+		mapID, difficulty, e.Score, e.Score, ended, e.Score, ended, userID).Scan(&e.Rank)
 	return &e, err
 }
 

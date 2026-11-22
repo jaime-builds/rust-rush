@@ -11,9 +11,14 @@ import (
 
 // ClientIP returns the visitor's IP. Behind the Cloudflare Tunnel every
 // request arrives from cloudflared, so the real address is the
-// CF-Connecting-IP header. Without it (local dev, the LAN port) the TCP peer
-// address is used. On the LAN port a client can set the header itself; that
-// only lets it pick which per-IP bucket it lands in, never raise a limit.
+// CF-Connecting-IP header. Without it (local dev) the TCP peer address is
+// used.
+//
+// The header is trusted from anyone who can reach the port, so the port must
+// be reachable only through cloudflared: a client that can set the header
+// itself can send a new value each request and land in a fresh bucket every
+// time, which removes every per-IP limit (admin lockout, failed logins,
+// signups, the WebSocket cap). Don't publish the server's port to the LAN.
 func ClientIP(r *http.Request) string {
 	if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); ip != "" {
 		return ip

@@ -200,6 +200,8 @@ Accounts are optional; guests play exactly as before.
 - **Leaderboard:** public, top 10 per zone, Normal and Harder ranked
   separately, each player once with their best finished run. Only runs by
   signed-in players count, and every score is computed by the server.
+  Runs started in Endless are left out (no win wave caps their score); a
+  run won and then continued into Endless counts with its score at the win.
 - **Saves:** one automatic save per account, always the latest state,
   written at every wave break, when the room closes (mid-wave included) and
   when the server shuts down. The map screen offers Continue, which resumes

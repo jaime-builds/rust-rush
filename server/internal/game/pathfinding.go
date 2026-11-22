@@ -4,6 +4,7 @@ package game
 
 import (
 	"math"
+	"sort"
 )
 
 func distance(a, b Position) float64 {
@@ -244,6 +245,25 @@ func cellIndex(p Position) int {
 	return y*gridWidth + x
 }
 
+// cornerCells returns the up-to-four grid cells around p (floor/ceil on each
+// axis), nearest first, skipping cells off the grid. On a whole coordinate
+// the duplicates are harmless: callers just test each cell in turn.
+func cornerCells(p Position) []int {
+	fx, cx := math.Floor(p.X), math.Ceil(p.X)
+	fy, cy := math.Floor(p.Y), math.Ceil(p.Y)
+	corners := [4]Position{{X: fx, Y: fy}, {X: cx, Y: fy}, {X: fx, Y: cy}, {X: cx, Y: cy}}
+	sort.SliceStable(corners[:], func(i, j int) bool {
+		return distanceSquared(corners[i], p) < distanceSquared(corners[j], p)
+	})
+	out := make([]int, 0, 4)
+	for _, c := range corners {
+		if i := cellIndex(c); i >= 0 {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
 func cellPosition(i int) Position {
 	return Position{X: float64(i % gridWidth), Y: float64(i / gridWidth)}
 }
@@ -265,11 +285,17 @@ func (gs *GameStateWithShooting) RecalculateEnemyPaths() {
 	for i := range gs.Enemies {
 		enemy := &gs.Enemies[i]
 
-		candidates := make([]int, 0, 2)
+		candidates := make([]int, 0, 4)
 		if enemy.PathIndex < len(enemy.Path) {
 			candidates = append(candidates, cellIndex(enemy.Path[enemy.PathIndex]))
 		}
-		candidates = append(candidates, cellIndex(enemy.Position))
+		// The cell it is leaving. Rounding alone isn't enough: past the
+		// midpoint of a step the position rounds to the cell ahead. So try
+		// every cell around the enemy, nearest first. All four corners, not
+		// just floor/ceil: just after a turn the enemy is a little off-axis
+		// (PathIndex advances within 0.1 of a waypoint), and the cell it is
+		// leaving can be a mixed corner.
+		candidates = append(candidates, cornerCells(enemy.Position)...)
 
 		start, fallback := -1, -1
 		for _, c := range candidates {
