@@ -48,7 +48,7 @@ COPY client/ ./
 RUN npm run build
 
 # --- Stage 2: server ---------------------------------------------------------
-FROM golang:1.27.4-alpine3.24 AS server
+FROM golang:1.27.5-alpine3.24 AS server
 WORKDIR /build/server
 COPY server/go.mod server/go.sum ./
 RUN go mod download
